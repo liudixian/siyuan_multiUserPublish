@@ -39,10 +39,11 @@ import (
 )
 
 type PublishAccessItem struct {
-	ID          string     `json:"id"`
-	Visible     bool       `json:"visible"`   // 是否发布可见
-	Password    string     `json:"password"`  // 密码，为空字符串时表示无密码
-	Disable     bool       `json:"disable"`   // 是否禁止发布
+	ID          string   `json:"id"`
+	Visible     bool     `json:"visible"`   // 是否发布可见
+	Password    string   `json:"password"`  // 密码，为空字符串时表示无密码
+	Disable     bool     `json:"disable"`   // 是否禁止发布
+	Groups      []string `json:"groups"`    // 允许访问的组列表，为空时表示所有已认证用户都可以访问
 }
 
 type PublishAccess []*PublishAccessItem
@@ -307,6 +308,7 @@ func FilterViewByPublishAccess(c *gin.Context, publishAccess PublishAccess, view
 
 func FilterBlockAttributeViewKeysByPublishAccess(c *gin.Context, publishAccess PublishAccess, blockAttributeViewKeys []*BlockAttributeViewKeys) (ret []*BlockAttributeViewKeys) {
 	publishIgnore := GetDisablePublishAccess(publishAccess)
+	username := GetUsernameFromContext(c)
 	ret = []*BlockAttributeViewKeys{}
 	for _, blockAttributeViewKey := range blockAttributeViewKeys {
 		accessable := false
@@ -315,11 +317,23 @@ func FilterBlockAttributeViewKeysByPublishAccess(c *gin.Context, publishAccess P
 			if block == nil {
 				continue
 			}
-			passwordID, password := GetPathPasswordByPublishAccess(block.Box, block.Path, publishAccess)
-			if (password == "" || CheckPublishAuthCookie(c, passwordID, password)) && CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) {
-				accessable = true
-				break
+			// 检查基础访问权限
+			if !CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) {
+				continue
 			}
+			passwordID, password := GetPathPasswordByPublishAccess(block.Box, block.Path, publishAccess)
+			if password != "" && !CheckPublishAuthCookie(c, passwordID, password) {
+				continue
+			}
+			// 检查组权限
+			if username != "" {
+				accessItem := findPublishAccessItem(block.Box, block.Path, publishAccess)
+				if accessItem != nil && !CheckUserAccessToContent(username, accessItem) {
+					continue // 用户没有权限访问
+				}
+			}
+			accessable = true
+			break
 		}
 		if accessable {
 			ret = append(ret, blockAttributeViewKey)
@@ -335,6 +349,7 @@ func FilterBlockInfoByPublishAccess(c *gin.Context, publishAccess PublishAccess,
 	}
 
 	publishIgnore := GetDisablePublishAccess(publishAccess)
+	username := GetUsernameFromContext(c)
 	filteredAttrViews := []*AttrView{}
 	avIDs := []string{}
 	for _, attrView := range info.AttrViews {
@@ -346,11 +361,23 @@ func FilterBlockInfoByPublishAccess(c *gin.Context, publishAccess PublishAccess,
 				if avBlock == nil {
 					continue
 				}
-				passwordID, password := GetPathPasswordByPublishAccess(avBlock.Box, avBlock.Path, publishAccess);
-				if (password == "" || CheckPublishAuthCookie(c, passwordID, password)) && CheckPathAccessableByPublishIgnore(avBlock.Box, avBlock.Path, publishIgnore) {
-					avBlocksAccessable = true
-					break
+				// 检查基础访问权限
+				if !CheckPathAccessableByPublishIgnore(avBlock.Box, avBlock.Path, publishIgnore) {
+					continue
 				}
+				passwordID, password := GetPathPasswordByPublishAccess(avBlock.Box, avBlock.Path, publishAccess)
+				if password != "" && !CheckPublishAuthCookie(c, passwordID, password) {
+					continue
+				}
+				// 检查组权限
+				if username != "" {
+					accessItem := findPublishAccessItem(avBlock.Box, avBlock.Path, publishAccess)
+					if accessItem != nil && !CheckUserAccessToContent(username, accessItem) {
+						continue // 用户没有权限访问
+					}
+				}
+				avBlocksAccessable = true
+				break
 			}
 		}
 		if avBlocksAccessable {
@@ -363,8 +390,8 @@ func FilterBlockInfoByPublishAccess(c *gin.Context, publishAccess PublishAccess,
 
 	block := sql.GetBlock(info.RootID)
 	if block != nil {
-		passwordID, password := GetPathPasswordByPublishAccess(block.Box, block.Path, publishAccess);
-		if (password != "" && !CheckPublishAuthCookie(c, passwordID, password)) || !CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) {
+		// 检查基础访问权限
+		if !CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) {
 			ret.IAL["name"] = ""
 			ret.IAL["alias"] = ""
 			ret.IAL["memo"] = ""
@@ -372,6 +399,32 @@ func FilterBlockInfoByPublishAccess(c *gin.Context, publishAccess PublishAccess,
 			ret.IAL["tags"] = ""
 			ret.RefCount = 0
 			ret.RefIDs = []string{}
+			return
+		}
+		passwordID, password := GetPathPasswordByPublishAccess(block.Box, block.Path, publishAccess)
+		if password != "" && !CheckPublishAuthCookie(c, passwordID, password) {
+			ret.IAL["name"] = ""
+			ret.IAL["alias"] = ""
+			ret.IAL["memo"] = ""
+			ret.IAL["bookmark"] = ""
+			ret.IAL["tags"] = ""
+			ret.RefCount = 0
+			ret.RefIDs = []string{}
+			return
+		}
+		// 检查组权限
+		if username != "" {
+			accessItem := findPublishAccessItem(block.Box, block.Path, publishAccess)
+			if accessItem != nil && !CheckUserAccessToContent(username, accessItem) {
+				ret.IAL["name"] = ""
+				ret.IAL["alias"] = ""
+				ret.IAL["memo"] = ""
+				ret.IAL["bookmark"] = ""
+				ret.IAL["tags"] = ""
+				ret.RefCount = 0
+				ret.RefIDs = []string{}
+				return
+			}
 		}
 	}
 	return
@@ -379,6 +432,32 @@ func FilterBlockInfoByPublishAccess(c *gin.Context, publishAccess PublishAccess,
 
 func FilterContentByPublishAccess(c *gin.Context, publishAccess PublishAccess, box string, docPath string, content string, onlyIcon bool) (ret string) {
 	ret = content
+	
+	// 检查组权限
+	username := GetUsernameFromContext(c)
+	if username != "" {
+		accessItem := findPublishAccessItem(box, docPath, publishAccess)
+		if accessItem != nil && !CheckUserAccessToContent(username, accessItem) {
+			// 用户没有权限访问（组不匹配或已过期）
+			ID := box
+			if docPath != "/" {
+				ID = strings.TrimSuffix(path.Base(docPath), ".sy")
+			}
+			if onlyIcon {
+				forbiddenHTML := `<div class="publish-access-block--alert fn__flex-column fn__flex-center" data-node-id="%s" style="text-align:center;">
+	<span style="font-size:100px;">🚫</span>
+</div>`
+				ret = fmt.Sprintf(forbiddenHTML, ID)
+			} else {
+				forbiddenHTML := `<div class="publish-access-block--forbidden fn__flex-column fn__flex-center" data-node-id="%s" style="text-align:center;">
+	<span style="font-size:100px; line-height:1.2;">🚫</span>
+	<span style="font-size:2em;">%s</span>
+</div>`
+				ret = fmt.Sprintf(forbiddenHTML, ID, Conf.Language(276))
+			}
+			return
+		}
+	}
 	
 	// 密码访问
 	passwordID, password := GetPathPasswordByPublishAccess(box, docPath, publishAccess)
@@ -440,6 +519,7 @@ func FilterPathsByPublishAccess(c *gin.Context, publishAccess PublishAccess, pat
 	IDs := []string{}
 
 	publishIgnore := GetInvisiblePublishAccess(publishAccess)
+	username := GetUsernameFromContext(c)
 
 	IDtoPathIndexMap := make(map[string]int)
 	for i, path := range paths {
@@ -451,9 +531,24 @@ func FilterPathsByPublishAccess(c *gin.Context, publishAccess PublishAccess, pat
 		pathIndex := IDtoPathIndexMap[block.ID]
 		path := paths[pathIndex]
 		passwordID, password := GetPathPasswordByPublishAccess(block.Box, block.Path, publishAccess)
-		if CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) && (password == "" || CheckPublishAuthCookie(c, passwordID, password)) {
-			ret = append(ret, path)
+		
+		// 检查基础访问权限
+		if !CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) {
+			continue
 		}
+		if password != "" && !CheckPublishAuthCookie(c, passwordID, password) {
+			continue
+		}
+
+		// 检查组权限
+		if username != "" {
+			accessItem := findPublishAccessItem(block.Box, block.Path, publishAccess)
+			if accessItem != nil && !CheckUserAccessToContent(username, accessItem) {
+				continue // 用户没有权限访问
+			}
+		}
+
+		ret = append(ret, path)
 	}
 	return
 }
@@ -462,12 +557,28 @@ func FilterBlocksByPublishAccess(c *gin.Context, publishAccess PublishAccess, bl
 	ret = []*Block{}
 
 	publishIgnore := GetInvisiblePublishAccess(publishAccess)
+	username := GetUsernameFromContext(c)
 
 	for _, block := range blocks {
 		passwordID, password := GetPathPasswordByPublishAccess(block.Box, block.Path, publishAccess)
-		if CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) && (c == nil || password == "" || CheckPublishAuthCookie(c, passwordID, password)) {
-			ret = append(ret, block)
+		
+		// 检查基础访问权限（禁止、可见性、密码）
+		if !CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) {
+			continue
 		}
+		if password != "" && !CheckPublishAuthCookie(c, passwordID, password) {
+			continue
+		}
+
+		// 检查组权限
+		if username != "" {
+			accessItem := findPublishAccessItem(block.Box, block.Path, publishAccess)
+			if accessItem != nil && !CheckUserAccessToContent(username, accessItem) {
+				continue // 用户没有权限访问
+			}
+		}
+
+		ret = append(ret, block)
 	}
 	return
 }
@@ -737,15 +848,31 @@ func FilterLocalStorageByPublishAccess(publishAccess PublishAccess, localStorage
 
 func FilterAssetContentByPublishAccess(c *gin.Context, publishAccess PublishAccess, assetContent []*AssetContent) (ret []*AssetContent) {
 	publishIgnore := GetInvisiblePublishAccess(publishAccess)
+	username := GetUsernameFromContext(c)
 	validAssets := []string{}
 	blocks := sql.GetAllRootBlocks()
 	for _, block := range blocks {
+		// 检查基础访问权限
+		if !CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) {
+			continue
+		}
+
 		passwordID, password := GetPathPasswordByPublishAccess(block.Box, block.Path, publishAccess)
-		if CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) && (password == "" || CheckPublishAuthCookie(c, passwordID, password)) {
-			assets, err := DocAssets(block.ID)
-			if err == nil {
-				validAssets = append(validAssets, assets...)
+		if password != "" && !CheckPublishAuthCookie(c, passwordID, password) {
+			continue
+		}
+
+		// 检查组权限
+		if username != "" {
+			accessItem := findPublishAccessItem(block.Box, block.Path, publishAccess)
+			if accessItem != nil && !CheckUserAccessToContent(username, accessItem) {
+				continue // 用户没有权限访问
 			}
+		}
+
+		assets, err := DocAssets(block.ID)
+		if err == nil {
+			validAssets = append(validAssets, assets...)
 		}
 	}
 
@@ -763,14 +890,130 @@ func FilterAssetContentByPublishAccess(c *gin.Context, publishAccess PublishAcce
 func FilterRecentDocsByPublishAccess(c *gin.Context, publishAccess PublishAccess, recentDocs []*RecentDoc) (ret []*RecentDoc) {
 	ret = []*RecentDoc{}
 	publishIgnore := GetInvisiblePublishAccess(publishAccess)
+	username := GetUsernameFromContext(c)
+
 	for _, recentDoc := range recentDocs {
 		block := sql.GetBlock(recentDoc.RootID)
 		if block != nil {
 			passwordID, password := GetPathPasswordByPublishAccess(block.Box, block.Path, publishAccess)
-			if CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) && (passwordID == "" || CheckPublishAuthCookie(c, passwordID, password)) {
-				ret = append(ret, recentDoc)
+			
+			// 检查基础访问权限
+			if !CheckPathAccessableByPublishIgnore(block.Box, block.Path, publishIgnore) {
+				continue
 			}
+			if password != "" && !CheckPublishAuthCookie(c, passwordID, password) {
+				continue
+			}
+
+			// 检查组权限
+			if username != "" {
+				accessItem := findPublishAccessItem(block.Box, block.Path, publishAccess)
+				if accessItem != nil && !CheckUserAccessToContent(username, accessItem) {
+					continue // 用户没有权限访问
+				}
+			}
+
+			ret = append(ret, recentDoc)
 		}
 	}
 	return
+}
+
+// GetUserValidGroups 获取用户的有效组列表（检查截止时间）
+func GetUserValidGroups(username string) []string {
+	for _, acc := range Conf.Publish.Auth.Accounts {
+		if acc.Username == username {
+			// 检查用户是否过期
+			if acc.ExpireAt > 0 && acc.ExpireAt < time.Now().UnixMilli() {
+				return []string{} // 用户已过期，返回空组列表
+			}
+			// 返回用户的所有组（用户级别的截止时间已检查）
+			if acc.Groups == nil {
+				return []string{}
+			}
+			return acc.Groups
+		}
+	}
+	return []string{}
+}
+
+// CheckGroupAccess 检查用户组是否与内容组匹配
+func CheckGroupAccess(userGroups []string, contentGroups []string) bool {
+	// 如果内容没有指定组，所有已认证用户都可以访问
+	if len(contentGroups) == 0 {
+		return true
+	}
+
+	// 如果用户没有组，但内容指定了组，则拒绝访问
+	if len(userGroups) == 0 {
+		return false
+	}
+
+	// 检查用户组与内容组是否有交集
+	userGroupMap := make(map[string]bool)
+	for _, group := range userGroups {
+		userGroupMap[group] = true
+	}
+
+	for _, group := range contentGroups {
+		if userGroupMap[group] {
+			return true // 有交集，允许访问
+		}
+	}
+
+	return false // 无交集，拒绝访问
+}
+
+// CheckUserAccessToContent 检查用户是否有权限访问内容
+func CheckUserAccessToContent(username string, accessItem *PublishAccessItem) bool {
+	// 检查用户是否过期
+	for _, acc := range Conf.Publish.Auth.Accounts {
+		if acc.Username == username {
+			if acc.ExpireAt > 0 && acc.ExpireAt < time.Now().UnixMilli() {
+				return false // 用户已过期
+			}
+			// 检查组权限
+			return CheckGroupAccess(acc.Groups, accessItem.Groups)
+		}
+	}
+	return false // 用户不存在
+}
+
+// GetUsernameFromContext 从请求上下文中获取用户名
+func GetUsernameFromContext(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	// 从 Session Cookie 获取用户名
+	sessionIdCookie, err := c.Request.Cookie("publish-visitor-session-id")
+	if err == nil && sessionIdCookie != nil {
+		sessionID := sessionIdCookie.Value
+		return GetBasicAuthUsernameBySessionID(sessionID)
+	}
+	// 尝试从 Basic Auth 获取
+	username, _, ok := c.Request.BasicAuth()
+	if ok {
+		return username
+	}
+	return ""
+}
+
+// findPublishAccessItem 根据 box 和 path 查找对应的访问控制项
+func findPublishAccessItem(box string, docPath string, publishAccess PublishAccess) *PublishAccessItem {
+	ID := box
+	if docPath != "/" {
+		ID = strings.TrimSuffix(path.Base(docPath), ".sy")
+	}
+	for _, item := range publishAccess {
+		if item.ID == ID {
+			return item
+		}
+	}
+	// 如果没有找到具体的文档控制项，查找笔记本级别的控制项
+	for _, item := range publishAccess {
+		if item.ID == box {
+			return item
+		}
+	}
+	return nil
 }

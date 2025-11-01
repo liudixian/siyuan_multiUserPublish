@@ -601,6 +601,73 @@ func getPublish(c *gin.Context) {
 	}
 }
 
+func getPublishGroups(c *gin.Context) {
+	ret := gulu.Ret.NewResult()
+	defer c.JSON(http.StatusOK, ret)
+
+	groups := model.GetPublishGroups()
+	ret.Data = groups
+}
+
+func setPublishGroup(c *gin.Context) {
+	ret := gulu.Ret.NewResult()
+	defer c.JSON(http.StatusOK, ret)
+
+	arg, ok := util.JsonArg(c, ret)
+	if !ok {
+		return
+	}
+
+	param, err := gulu.JSON.MarshalJSON(arg)
+	if err != nil {
+		ret.Code = -1
+		ret.Msg = err.Error()
+		return
+	}
+
+	group := &model.PublishGroup{}
+	if err = gulu.JSON.UnmarshalJSON(param, group); err != nil {
+		ret.Code = -1
+		ret.Msg = err.Error()
+		return
+	}
+
+	if err = model.SetPublishGroup(group); err != nil {
+		ret.Code = -1
+		ret.Msg = err.Error()
+		return
+	}
+
+	ret.Data = group
+}
+
+func removePublishGroup(c *gin.Context) {
+	ret := gulu.Ret.NewResult()
+	defer c.JSON(http.StatusOK, ret)
+
+	arg, ok := util.JsonArg(c, ret)
+	if !ok {
+		return
+	}
+
+	groupName, ok := arg["name"].(string)
+	if !ok || groupName == "" {
+		ret.Code = -1
+		ret.Msg = "group name is required"
+		return
+	}
+
+	if err := model.RemovePublishGroup(groupName); err != nil {
+		ret.Code = -1
+		ret.Msg = err.Error()
+		return
+	}
+
+	ret.Data = map[string]any{
+		"name": groupName,
+	}
+}
+
 func getCloudUser(c *gin.Context) {
 	ret := gulu.Ret.NewResult()
 	defer c.JSON(http.StatusOK, ret)

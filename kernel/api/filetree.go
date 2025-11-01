@@ -1254,6 +1254,17 @@ func setPublishAccess(c *gin.Context) {
 	visible := arg["visible"].(bool)
 	password := arg["password"].(string)
 	disable := arg["disable"].(bool)
+	
+	// 获取组列表（如果提供）
+	groups := []string{}
+	if groupsArg, ok := arg["groups"]; ok && groupsArg != nil {
+		groupsInterface := groupsArg.([]interface{})
+		for _, g := range groupsInterface {
+			if groupName, ok := g.(string); ok {
+				groups = append(groups, groupName)
+			}
+		}
+	}
 
 	foundIndex := -1
 	for i, item := range publishAccess {
@@ -1263,21 +1274,23 @@ func setPublishAccess(c *gin.Context) {
 		}
 	}
 	if foundIndex != -1 {
-		if visible && len(password) == 0 && !disable {
+		if visible && len(password) == 0 && !disable && len(groups) == 0 {
 			publishAccess = append(publishAccess[:foundIndex], publishAccess[foundIndex+1:]...)
 		} else {
 			publishAccess[foundIndex].Visible = visible
 			publishAccess[foundIndex].Password = password
 			publishAccess[foundIndex].Disable = disable
+			publishAccess[foundIndex].Groups = groups
 		}
 		model.SetPublishAccess(publishAccess)
 	} else if foundIndex == -1 {
-		if !visible || len(password) != 0 || disable {
+		if !visible || len(password) != 0 || disable || len(groups) > 0 {
 			publishAccess = append(publishAccess, &model.PublishAccessItem{
 				ID:          ID,
 				Visible:     visible,
 				Password:    password,
 				Disable:     disable,
+				Groups:      groups,
 			})
 			model.SetPublishAccess(publishAccess)
 		}

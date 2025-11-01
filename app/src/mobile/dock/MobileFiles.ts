@@ -157,13 +157,14 @@ export class MobileFiles extends Model {
                             y: rect.bottom,
                             h: rect.height,
                             w: rect.width,
-                        }, (access: { id: string, visible: boolean, password: string, disable: boolean, iconHTML: string }) => {
+                        }, (access: { id: string, visible: boolean, password: string, disable: boolean, groups: string[], iconHTML: string }) => {
                             target.innerHTML = access.iconHTML;
                             fetchPost("/api/filetree/setPublishAccess", {
                                 id: access.id,
                                 visible: access.visible,
                                 password: access.password,
                                 disable: access.disable,
+                                groups: access.groups || [],
                             });
                         });
                     } else {

@@ -1136,6 +1136,14 @@ declare namespace Config {
          * The memo text of the account
          */
         memo: string;
+        /**
+         * User groups
+         */
+        groups?: string[];
+        /**
+         * Access expiration time (milliseconds timestamp), 0 means permanent
+         */
+        expireAt?: number;
     }
 
     /**

@@ -29,9 +29,11 @@ type BasicAuth struct {
 }
 
 type BasicAuthAccount struct {
-	Username string `json:"username"` // 用户名
-	Password string `json:"password"` // 密码
-	Memo     string `json:"memo"`     // 备注
+	Username string   `json:"username"` // 用户名
+	Password string   `json:"password"` // 密码
+	Memo     string   `json:"memo"`     // 备注
+	Groups   []string `json:"groups"`   // 用户所属的组列表
+	ExpireAt int64    `json:"expireAt"` // 访问截止时间（毫秒时间戳），0表示永久有效
 }
 
 func NewPublish() *Publish {
